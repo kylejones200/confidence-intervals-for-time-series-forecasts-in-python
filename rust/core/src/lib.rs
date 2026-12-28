@@ -15,6 +15,18 @@ impl Lcg {
     }
 }
 
+/// Linearly interpolated quantile of sorted data, matching numpy's default.
+fn percentile_sorted(sorted: &[f64], q: f64) -> f64 {
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    let last = sorted.len() - 1;
+    let pos = q.clamp(0.0, 1.0) * last as f64;
+    let lo = pos.floor() as usize;
+    let hi = (lo + 1).min(last);
+    sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo as f64)
+}
+
 /// Returns (lower, upper) per horizon from bootstrap draws (row-major n_boot x horizon).
 pub fn bootstrap_percentile_ci(
     paths: &[f64],
@@ -29,12 +41,8 @@ pub fn bootstrap_percentile_ci(
     for h in 0..horizon {
         let mut col: Vec<f64> = (0..n_boot).map(|b| paths[b * horizon + h]).collect();
         col.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let li = ((n_boot as f64) * lower_q).floor() as usize;
-        let ui = ((n_boot as f64) * upper_q).ceil() as usize;
-        let li = li.min(n_boot.saturating_sub(1));
-        let ui = ui.min(n_boot.saturating_sub(1)).max(li);
-        lower.push(col[li]);
-        upper.push(col[ui]);
+        lower.push(percentile_sorted(&col, lower_q));
+        upper.push(percentile_sorted(&col, upper_q));
     }
     (lower, upper)
 }
@@ -59,4 +67,16 @@ pub fn bootstrap_forecast_paths(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interpolates_between_ranks() {
+        let (lo, hi) = bootstrap_percentile_ci(&[4.0, 1.0, 3.0, 2.0], 4, 1, 0.05, 0.95);
+        assert!((lo[0] - 1.15).abs() < 1e-12);
+        assert!((hi[0] - 3.85).abs() < 1e-12);
+    }
 }
